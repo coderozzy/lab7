@@ -1,36 +1,154 @@
-import React, { useState, useRef } from 'react';
-import { View, Text, Button, StyleSheet } from 'react-native';
+import React, { useState, useRef, useEffect } from 'react';
+import { View, Text, Button, StyleSheet, ActivityIndicator, Platform } from 'react-native';
 import Enemy, { EnemyRef } from './Enemy';
+
+interface EnemyData {
+  race: 'ork' | 'goblin' | 'troll';
+  strength: number;
+  stamina: number;
+}
+
+interface RandomEvent {
+  type: 'strength_boost' | 'stamina_boost';
+  value: number;
+  message: string;
+}
+
+const SERVER_IP = __DEV__ ? '10.180.89.105' : 'localhost';
+const SERVER_PORT = '3000';
+
+const getBaseUrl = () => {
+  if (Platform.OS === 'web') {
+    return `http://localhost:${SERVER_PORT}`;
+  }
+  return `http://${SERVER_IP}:${SERVER_PORT}`;
+};
+
+const API_BASE_URL = getBaseUrl();
+const WS_URL = API_BASE_URL.replace('http://', 'ws://').replace('https://', 'wss://');
+
+if (__DEV__) {
+  console.log('API Base URL:', API_BASE_URL);
+  console.log('WebSocket URL:', WS_URL);
+}
 
 const App: React.FC = () => {
   const [characterStrength] = useState(15);
   const [characterStamina, setCharacterStamina] = useState(100);
   
-  const enemyTypes: ('ork' | 'goblin' | 'troll')[] = ['ork', 'goblin', 'troll'];
-  const [selectedEnemyType] = useState<('ork' | 'goblin' | 'troll')>(
-    enemyTypes[Math.floor(Math.random() * enemyTypes.length)]
-  );
+  const [selectedEnemyType, setSelectedEnemyType] = useState<('ork' | 'goblin' | 'troll')>('ork');
+  const [enemyStrength, setEnemyStrength] = useState(12);
+  const [enemyStamina, setEnemyStamina] = useState(100);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   
-  const getEnemyStrength = (type: 'ork' | 'goblin' | 'troll'): number => {
-    switch (type) {
-      case 'ork':
-        return 12;
-      case 'goblin':
-        return 10;
-      case 'troll':
-        return 18;
-      default:
-        return 12;
-    }
-  };
-  
-  const [enemyStrength] = useState(getEnemyStrength(selectedEnemyType));
   const enemyRef = useRef<EnemyRef>(null);
+  const wsRef = useRef<WebSocket | null>(null);
   
   const [gameOver, setGameOver] = useState(false);
   const [victory, setVictory] = useState(false);
   const [round, setRound] = useState(0);
   const [lastHit, setLastHit] = useState<string>('');
+  const [randomEvent, setRandomEvent] = useState<string>('');
+
+  useEffect(() => {
+    const fetchEnemyData = async () => {
+      try {
+        setLoading(true);
+        setError(null);
+        const response = await fetch(`${API_BASE_URL}/api/enemy`);
+        if (!response.ok) {
+          throw new Error('Failed to fetch enemy data');
+        }
+        const data: EnemyData = await response.json();
+        setSelectedEnemyType(data.race);
+        setEnemyStrength(data.strength);
+        setEnemyStamina(data.stamina);
+        if (enemyRef.current) {
+          enemyRef.current.setStamina(data.stamina);
+          enemyRef.current.setStrength(data.strength);
+        }
+        setLoading(false);
+      } catch (err) {
+        console.error('Error fetching enemy data:', err);
+        const errorMessage = Platform.OS === 'web' 
+          ? 'Server not running. Start server with: npm run server'
+          : `Server not reachable. Make sure:\n1. Server is running (npm run server)\n2. URL is correct (use your computer's IP, not localhost)`;
+        setError(errorMessage);
+        const enemyTypes: ('ork' | 'goblin' | 'troll')[] = ['ork', 'goblin', 'troll'];
+        setSelectedEnemyType(enemyTypes[Math.floor(Math.random() * enemyTypes.length)]);
+        setEnemyStrength(12);
+        setEnemyStamina(100);
+        setLoading(false);
+      }
+    };
+
+    fetchEnemyData();
+  }, []);
+
+  useEffect(() => {
+    if (!gameOver && !loading) {
+      const ws = new WebSocket(WS_URL);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        console.log('WebSocket connected');
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const eventData: RandomEvent = JSON.parse(event.data);
+          handleRandomEvent(eventData);
+        } catch (err) {
+          console.error('Error parsing WebSocket message:', err);
+        }
+      };
+
+      ws.onerror = (error) => {
+        console.error('WebSocket error:', error);
+      };
+
+      ws.onclose = () => {
+        console.log('WebSocket disconnected');
+      };
+
+      return () => {
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close();
+        }
+      };
+    } else if (gameOver && wsRef.current) {
+      if (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING) {
+        wsRef.current.close();
+      }
+    }
+  }, [gameOver, loading]);
+
+  const handleRandomEvent = (event: RandomEvent) => {
+    if (gameOver || !enemyRef.current || !enemyRef.current.isAlive()) {
+      return;
+    }
+
+    if (event.type === 'strength_boost') {
+      setEnemyStrength((prev: number) => {
+        const newStrength = prev + event.value;
+        if (enemyRef.current) {
+          enemyRef.current.setStrength(newStrength);
+        }
+        return newStrength;
+      });
+      setRandomEvent(event.message);
+    } else if (event.type === 'stamina_boost') {
+      if (enemyRef.current) {
+        enemyRef.current.addStamina(event.value);
+      }
+      setRandomEvent(event.message);
+    }
+
+    setTimeout(() => {
+      setRandomEvent('');
+    }, 3000);
+  };
 
   const calculateHitPoints = (strength: number): number => {
     const randomValue = Math.floor(Math.random() * 6) + 1;
@@ -41,7 +159,7 @@ const App: React.FC = () => {
   const handleFight = () => {
     if (gameOver) return;
 
-    setRound((prev) => prev + 1);
+    setRound((prev: number) => prev + 1);
     
     const characterHit = calculateHitPoints(characterStrength);
     if (enemyRef.current) {
@@ -58,7 +176,7 @@ const App: React.FC = () => {
     const enemyHit = calculateHitPoints(enemyStrength);
     const newStamina = characterStamina - enemyHit;
     setCharacterStamina(newStamina);
-    setLastHit((prev) => prev + `\nEnemy hits for ${enemyHit} damage!`);
+    setLastHit((prev: string) => prev + `\nEnemy hits for ${enemyHit} damage!`);
 
     if (newStamina <= 0) {
       setCharacterStamina(0);
@@ -67,20 +185,55 @@ const App: React.FC = () => {
     }
   };
 
-  const resetGame = () => {
+  const resetGame = async () => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.close();
+    }
+
     setCharacterStamina(100);
     setGameOver(false);
     setVictory(false);
     setRound(0);
     setLastHit('');
-    if (enemyRef.current) {
-      enemyRef.current.reset();
+    setRandomEvent('');
+    
+    try {
+      setLoading(true);
+      const response = await fetch(`${API_BASE_URL}/api/enemy`);
+      if (response.ok) {
+        const data: EnemyData = await response.json();
+        setSelectedEnemyType(data.race);
+        setEnemyStrength(data.strength);
+        setEnemyStamina(data.stamina);
+        if (enemyRef.current) {
+          enemyRef.current.setStamina(data.stamina);
+          enemyRef.current.setStrength(data.strength);
+        }
+      }
+    } catch (err) {
+      console.error('Error fetching enemy data on reset:', err);
+    } finally {
+      setLoading(false);
     }
   };
+
+  if (loading) {
+    return (
+      <View style={styles.container}>
+        <Text style={styles.title}>Fight Game</Text>
+        <ActivityIndicator size="large" color="#2196F3" />
+        <Text style={styles.loadingText}>Loading opponent...</Text>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.container}>
       <Text style={styles.title}>Fight Game</Text>
+      
+      {error && (
+        <Text style={styles.errorText}>{error}</Text>
+      )}
       
       <View style={styles.characterContainer}>
         <Text style={styles.characterName}>Your Character</Text>
@@ -95,6 +248,10 @@ const App: React.FC = () => {
       
       {lastHit !== '' && (
         <Text style={styles.lastHit}>{lastHit}</Text>
+      )}
+
+      {randomEvent !== '' && (
+        <Text style={styles.randomEvent}>{randomEvent}</Text>
       )}
 
       <View style={styles.buttonContainer}>
@@ -199,6 +356,30 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     color: '#d32f2f',
     marginBottom: 20,
+  },
+  loadingText: {
+    fontSize: 18,
+    marginTop: 20,
+    color: '#666',
+  },
+  errorText: {
+    fontSize: 16,
+    color: '#d32f2f',
+    backgroundColor: '#ffebee',
+    padding: 10,
+    borderRadius: 5,
+    marginBottom: 10,
+    textAlign: 'center',
+  },
+  randomEvent: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#ff9800',
+    backgroundColor: '#fff3e0',
+    padding: 10,
+    borderRadius: 5,
+    marginVertical: 10,
+    textAlign: 'center',
   },
 });
 

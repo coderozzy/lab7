@@ -1,4 +1,4 @@
-import React, { useState, useImperativeHandle, forwardRef } from 'react';
+import React, { useState, useImperativeHandle, forwardRef, useEffect } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 
 interface EnemyProps {
@@ -11,10 +11,18 @@ export interface EnemyRef {
   getStamina: () => number;
   isAlive: () => boolean;
   reset: () => void;
+  setStamina: (stamina: number) => void;
+  setStrength: (strength: number) => void;
+  addStamina: (amount: number) => void;
 }
 
-const Enemy = forwardRef<EnemyRef, EnemyProps>(({ strength, enemyType }, ref) => {
+const Enemy = forwardRef<EnemyRef, EnemyProps>(({ strength: initialStrength, enemyType }, ref) => {
   const [stamina, setStamina] = useState(100);
+  const [strength, setStrength] = useState(initialStrength);
+
+  useEffect(() => {
+    setStrength(initialStrength);
+  }, [initialStrength]);
 
   useImperativeHandle(ref, () => ({
     takeDamage: (damage: number) => {
@@ -25,7 +33,19 @@ const Enemy = forwardRef<EnemyRef, EnemyProps>(({ strength, enemyType }, ref) =>
     },
     getStamina: () => stamina,
     isAlive: () => stamina > 0,
-    reset: () => setStamina(100),
+    reset: () => {
+      setStamina(100);
+      setStrength(initialStrength);
+    },
+    setStamina: (newStamina: number) => {
+      setStamina(newStamina > 0 ? newStamina : 0);
+    },
+    setStrength: (newStrength: number) => {
+      setStrength(newStrength);
+    },
+    addStamina: (amount: number) => {
+      setStamina((prevStamina) => prevStamina + amount);
+    },
   }));
 
   const getEnemyName = () => {
